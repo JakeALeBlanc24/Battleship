@@ -52,25 +52,32 @@ function placeShipOnGrid(grid, ships, def, cells) {
   return ship;
 }
 
-/* Randomly place the full fleet onto a fresh grid */
+/* Randomly place the full fleet onto a fresh grid.
+   Retries the whole fleet if a ship ever fails to find a spot, so the
+   returned fleet always contains all FLEET.length ships. */
 function randomFleet() {
-  const grid = makeEmptyGrid();
-  const ships = [];
-  for (const def of FLEET) {
-    let placed = false;
-    let guard = 0;
-    while (!placed && guard++ < 1000) {
-      const horizontal = Math.random() < 0.5;
-      const r = Math.floor(Math.random() * SIZE);
-      const c = Math.floor(Math.random() * SIZE);
-      const cells = shipCells(r, c, def.size, horizontal);
-      if (canPlace(grid, cells)) {
-        placeShipOnGrid(grid, ships, def, cells);
-        placed = true;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const grid = makeEmptyGrid();
+    const ships = [];
+    let ok = true;
+    for (const def of FLEET) {
+      let placed = false;
+      let guard = 0;
+      while (!placed && guard++ < 1000) {
+        const horizontal = Math.random() < 0.5;
+        const r = Math.floor(Math.random() * SIZE);
+        const c = Math.floor(Math.random() * SIZE);
+        const cells = shipCells(r, c, def.size, horizontal);
+        if (canPlace(grid, cells)) {
+          placeShipOnGrid(grid, ships, def, cells);
+          placed = true;
+        }
       }
+      if (!placed) { ok = false; break; }
     }
+    if (ok) return { grid, ships };
   }
-  return { grid, ships };
+  throw new Error("Failed to place fleet");
 }
 
 /* ---------- Game State ---------- */
@@ -89,8 +96,8 @@ const state = {
   placeGrid: null,
   placeShips: null,
   // AI
-  aiQueue: null,     // prioritized target cells
-  aiHitsOnCurrent: null, // cells hit on the ship currently being hunted
+  aiQueue: null, // prioritized target cells (recomputed from aiHits)
+  aiHits: null,  // {r,c} hits on player ships not yet sunk
   inputLocked: false,
 };
 
@@ -280,7 +287,7 @@ function startGame() {
   state.playerShots = new Set();
   state.enemyShots = new Set();
   state.aiQueue = [];
-  state.aiHitsOnCurrent = [];
+  state.aiHits = [];
   state.inputLocked = false;
 
   placementPanel.classList.add("hidden");
@@ -301,7 +308,7 @@ function startGame() {
 }
 
 /* ---------- Sunk / win detection ---------- */
-function markSunk(cells, cellMap, asEnemyShip) {
+function markSunk(cells, cellMap) {
   cells.forEach(({ r, c }) => {
     cellMap[key(r, c)].classList.remove("hit");
     cellMap[key(r, c)].classList.add("sunk");
@@ -337,7 +344,7 @@ function playerFire(r, c) {
   ship.hits++;
   if (ship.hits >= ship.size) {
     ship.sunk = true;
-    markSunk(ship.cells, enemyCells, true);
+    markSunk(ship.cells, enemyCells);
     setStatus(`You sunk the enemy's ${ship.name}!`);
   } else {
     setStatus(`You fired at ${cellName(r, c)}: Hit!`);
@@ -376,19 +383,43 @@ function pickAiTarget() {
   return candidates[Math.floor(Math.random() * candidates.length)];
 }
 
-function queueAdjacent(r, c) {
-  const adj = [
-    { r: r - 1, c }, { r: r + 1, c },
-    { r, c: c - 1 }, { r, c: c + 1 },
-  ];
-  for (const a of adj) {
-    if (inBounds(a.r, a.c) && !state.enemyShots.has(key(a.r, a.c))) {
-      // avoid duplicates in queue
-      if (!state.aiQueue.some((q) => q.r === a.r && q.c === a.c)) {
-        state.aiQueue.push(a);
-      }
+/* Recompute the AI's target queue from all outstanding hits (cells hit on
+   player ships that are not yet sunk). When two or more hits line up, the
+   open ends of that line are prioritized; otherwise the four neighbors of
+   each hit are queued. Cells already fired at are never included. */
+function computeAiQueue() {
+  const queue = [];
+  const add = (r, c) => {
+    if (!inBounds(r, c)) return;
+    if (state.enemyShots.has(key(r, c))) return;
+    if (queue.some((q) => q.r === r && q.c === c)) return;
+    queue.push({ r, c });
+  };
+  const hits = state.aiHits;
+
+  // First pass: extend the ends of any detected line (higher priority).
+  for (const h of hits) {
+    const sameRow = hits.filter((o) => o.r === h.r);
+    const sameCol = hits.filter((o) => o.c === h.c);
+    if (sameRow.length >= 2) {
+      const cols = sameRow.map((o) => o.c);
+      add(h.r, Math.min(...cols) - 1);
+      add(h.r, Math.max(...cols) + 1);
+    }
+    if (sameCol.length >= 2) {
+      const rows = sameCol.map((o) => o.r);
+      add(Math.min(...rows) - 1, h.c);
+      add(Math.max(...rows) + 1, h.c);
     }
   }
+  // Second pass: four neighbors of every outstanding hit (fallback).
+  for (const h of hits) {
+    add(h.r - 1, h.c);
+    add(h.r + 1, h.c);
+    add(h.r, h.c - 1);
+    add(h.r, h.c + 1);
+  }
+  return queue;
 }
 
 function aiFire() {
@@ -415,19 +446,20 @@ function aiFire() {
   cell.textContent = "✕";
   const ship = state.playerShips[shipId];
   ship.hits++;
-  state.aiHitsOnCurrent.push({ r, c });
+  state.aiHits.push({ r, c });
 
   if (ship.hits >= ship.size) {
     ship.sunk = true;
-    markSunk(ship.cells, playerCells, false);
+    markSunk(ship.cells, playerCells);
     setStatus(`The enemy sunk your ${ship.name}!`);
-    // ship sunk: clear hunt state, drop queued cells tied to this ship
-    state.aiHitsOnCurrent = [];
-    state.aiQueue = [];
+    // Drop this ship's cells from outstanding hits, but keep hunting any
+    // other still-floating ship we've already damaged.
+    const sunkKeys = new Set(ship.cells.map(({ r, c }) => key(r, c)));
+    state.aiHits = state.aiHits.filter((h) => !sunkKeys.has(key(h.r, h.c)));
   } else {
     setStatus(`Enemy fired at ${cellName(r, c)}: Hit!`);
-    queueAdjacent(r, c);
   }
+  state.aiQueue = computeAiQueue();
 
   if (allSunk(state.playerShips)) {
     endGame(false);
