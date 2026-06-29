@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Battleship</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <h1>Battleship</h1>
+    <div id="turn-indicator" class="turn-indicator">Place your ships</div>
+  </header>
+
+  <main>
+    <section class="boards">
+      <div class="board-wrap">
+        <h2>Your Board</h2>
+        <div id="player-board" class="board" aria-label="Your board"></div>
+      </div>
+      <div class="board-wrap">
+        <h2>Enemy Board</h2>
+        <div id="enemy-board" class="board" aria-label="Enemy board"></div>
+      </div>
+    </section>
+
+    <section id="placement-panel" class="panel">
+      <h3>Place Ships</h3>
+      <p class="hint">
+        Click cells on <strong>Your Board</strong> to place the current ship.
+        Use <em>Rotate</em> to switch orientation, or let the computer place them.
+      </p>
+      <div class="placement-list" id="placement-list"></div>
+      <div class="controls">
+        <button id="rotate-btn" type="button">Rotate: Horizontal</button>
+        <button id="auto-place-btn" type="button">Auto-Place</button>
+        <button id="randomize-btn" type="button">Randomize</button>
+        <button id="start-btn" type="button" disabled>Start Game</button>
+      </div>
+    </section>
+
+    <section class="status-area">
+      <div id="status-message" class="status-message">Place your fleet to begin.</div>
+      <div class="controls">
+        <button id="new-game-btn" type="button">New Game</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="overlay" class="overlay hidden">
+    <div class="overlay-content">
+      <div id="overlay-text" class="overlay-text"></div>
+      <button id="overlay-new-game" type="button">New Game</button>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
